@@ -1,0 +1,51 @@
+name: bump
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Evaluate the flake
+        run: nix flake check --no-build
+
+      - name: Bump, verify and push
+        run: |
+          mapfile -t pkgs < <(nix eval --json .#packages.x86_64-linux --apply 'builtins.attrNames' \
+            | jq -r '.[] | select(. != "default")')
+
+          before=$(git rev-parse HEAD)
+          for pkg in "${pkgs[@]}"; do
+            echo "== bumping $pkg"
+            nix run nixpkgs#nix-update -- "$pkg" --flake --commit
+          done
+
+          if [ "$before" = "$(git rev-parse HEAD)" ]; then
+            echo "nothing to update"
+            exit 0
+          fi
+
+          for pkg in "${pkgs[@]}"; do
+            echo "== building $pkg"
+            nix build ".#$pkg" --no-link
+          done
+
+          git push
